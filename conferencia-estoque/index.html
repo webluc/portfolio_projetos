@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Conferência de Estoque</title>
+<meta name="theme-color" content="#0f172a" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icon.svg" type="image/svg+xml" />
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --line: #334155; --text: #f1f5f9; --muted: #94a3b8;
+    --ok: #16a34a; --bad: #dc2626; --accent: #3b82f6;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; }
+  body { padding: 12px 16px calc(24px + env(safe-area-inset-bottom)); max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.15rem; margin: 4px 0 12px; display: flex; align-items: center; gap: 8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  button, .btn { font: inherit; border: 0; border-radius: 10px; padding: 12px 14px; background: var(--line);
+    color: var(--text); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  button.primary, .btn.primary { background: var(--accent); }
+  button:disabled { opacity: .5; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row > .grow { flex: 1; min-width: 0; }
+  input[type=text], input[type=number], select { font: inherit; padding: 11px 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
+  input[type=file] { display: none; }
+
+  #viewer { position: relative; width: 100%; aspect-ratio: 3 / 4; max-height: 62vh; background: #000;
+    border-radius: 14px; overflow: hidden; }
+  #video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #guide { position: absolute; left: 8%; right: 8%; top: 38%; height: 24%; border: 3px solid rgba(255,255,255,.85);
+    border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; }
+  #guide.ocr { top: 42%; height: 16%; }
+  #camMsg { position: absolute; inset: 0; z-index: 2; background: #000; display: flex; align-items: center; justify-content: center; text-align: center;
+    padding: 20px; color: #fff; }
+  #camTools { position: absolute; z-index: 3; top: 10px; right: 10px; display: flex; gap: 8px; }
+  #camTools button { background: rgba(0,0,0,.55); padding: 10px 12px; }
+  #status { position: absolute; left: 10px; bottom: 10px; right: 10px; text-align: center; color: #fff;
+    background: rgba(0,0,0,.55); border-radius: 10px; padding: 8px; font-size: .9rem; }
+
+  .seg { display: flex; background: var(--bg); border-radius: 10px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; background: transparent; padding: 10px 8px; font-size: .92rem; }
+  .seg button.on { background: var(--line); }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+  .stats div { background: var(--bg); border-radius: 10px; padding: 8px 4px; }
+  .stats b { display: block; font-size: 1.3rem; }
+  .ok { color: #4ade80; } .bad { color: #f87171; }
+
+  .list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+  .list li { padding: 9px 4px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: flex-start;
+    font-size: .9rem; word-break: break-word; }
+  .list li .dot { flex: 0 0 auto; width: 22px; text-align: center; }
+  .list li .t { flex: 1; min-width: 0; }
+  .list li small { color: var(--muted); }
+
+  #overlay { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; z-index: 10; color: #fff; }
+  #overlay.show { display: flex; }
+  #overlay.good { background: var(--ok); } #overlay.fail { background: var(--bad); }
+  #overlay .icon { font-size: 9rem; line-height: 1; font-weight: 700; }
+  #overlay .code { font-size: 1.6rem; font-weight: 700; margin-top: 12px; word-break: break-all; }
+  #overlay .desc { margin-top: 10px; font-size: 1.05rem; max-width: 600px; opacity: .95; }
+  #overlay .next { margin-top: 28px; background: rgba(0,0,0,.25); color: #fff; padding: 14px 28px; font-size: 1.1rem; }
+  #overlay .bar { margin-top: 14px; width: 60%; max-width: 300px; height: 6px; background: rgba(255,255,255,.3); border-radius: 3px; overflow: hidden; }
+  #overlay .bar i { display: block; height: 100%; width: 0; background: #fff; }
+  details summary { cursor: pointer; font-weight: 600; }
+  label.chk { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>📦 Conferência de Estoque</h1>
+
+  <!-- 1. Lista (PDF) -->
+  <section class="card" id="loadCard">
+    <div class="row">
+      <div class="grow">
+        <div id="listName"><b>Nenhuma lista carregada</b></div>
+        <div class="muted" id="listInfo">Carregue o PDF com a lista de estoque.</div>
+      </div>
+      <label class="btn primary" for="file">📄 Carregar PDF</label>
+      <input type="file" id="file" accept="application/pdf,.pdf,.txt,.csv" />
+    </div>
+  </section>
+
+  <!-- 2. Câmera -->
+  <section class="card">
+    <div class="seg" id="modeSeg" style="margin-bottom:10px">
+      <button data-mode="barcode" class="on">▥ Código de barras</button>
+      <button data-mode="ocr">🔢 Número impresso</button>
+    </div>
+    <div id="viewer">
+      <video id="video" playsinline muted></video>
+      <div id="guide"></div>
+      <div id="camMsg"><button class="primary" id="startBtn">📷 Abrir câmera</button></div>
+      <div id="camTools" class="hidden">
+        <button id="torchBtn" class="hidden" title="Lanterna">🔦</button>
+        <button id="stopBtn" title="Fechar câmera">✕</button>
+      </div>
+      <div id="status" class="hidden"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary grow hidden" id="ocrBtn">🔢 Ler número agora</button>
+    </div>
+    <form class="row" id="manualForm" style="margin-top:10px">
+      <input class="grow" type="text" id="manualInput" inputmode="numeric" placeholder="Ou digite o código…" autocomplete="off" />
+      <button type="submit">Verificar</button>
+    </form>
+  </section>
+
+  <!-- 3. Resumo -->
+  <section class="card">
+    <div class="stats">
+      <div><b id="stTotal">0</b><span class="muted">itens na lista</span></div>
+      <div><b id="stOk" class="ok">0</b><span class="muted">encontrados</span></div>
+      <div><b id="stBad" class="bad">0</b><span class="muted">não encontrados</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="seg" id="tabSeg">
+      <button data-tab="hist" class="on">Leituras</button>
+      <button data-tab="pend">Pendentes</button>
+      <button data-tab="all">Lista completa</button>
+    </div>
+    <input type="text" id="filter" placeholder="Filtrar…" style="margin-top:10px" />
+    <ul class="list" id="list"></ul>
+    <div class="row" style="margin-top:10px">
+      <button id="exportBtn">⬇️ Exportar CSV</button>
+      <button id="resetBtn">↺ Zerar conferência</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>⚙️ Ajustes</summary>
+      <label style="display:block;margin-top:10px">Tamanho mínimo do código (dígitos)
+        <input type="number" id="optMin" min="1" max="20" value="4" /></label>
+      <label style="display:block;margin-top:10px">Liberar câmera para o próximo após (segundos, 0 = tocar para continuar)
+        <input type="number" id="optDelay" min="0" max="30" step="0.5" value="2" /></label>
+      <label class="chk"><input type="checkbox" id="optZeros" checked /> Ignorar zeros à esquerda (EAN/UPC)</label>
+      <label class="chk"><input type="checkbox" id="optSound" checked /> Som e vibração</label>
+      <p class="muted">O app procura no PDF todos os números com pelo menos o tamanho mínimo acima. Tudo fica salvo neste celular.</p>
+    </details>
+  </section>
+
+  <!-- Resultado em tela cheia -->
+  <div id="overlay" role="alert">
+    <div class="icon" id="ovIcon">✓</div>
+    <div class="code" id="ovCode"></div>
+    <div class="desc" id="ovDesc"></div>
+    <div class="bar"><i id="ovBar"></i></div>
+    <button class="next" id="ovNext">Próximo produto ›</button>
+  </div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const STORE_KEY = 'conferencia-estoque-v1';
+
+// ---------- Estado ----------
+let state = {
+  fileName: '', lines: [],          // [{id, text, page, codes:[raw], hits}]
+  history: [],                      // [{t, code, ok, lineId}]
+  opts: { min: 4, delay: 2, zeros: true, sound: true },
+};
+let codeIndex = new Map();          // código normalizado -> [lineId]
+let mode = 'barcode', tab = 'hist';
+
+function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {} }
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.lines) state = Object.assign(state, s); } catch (e) {}
+}
+
+const digits = (s) => String(s).replace(/\D/g, '');
+function norm(code) {
+  let d = digits(code);
+  if (state.opts.zeros) d = d.replace(/^0+(?=\d)/, '');
+  return d;
+}
+function rebuildIndex() {
+  codeIndex = new Map();
+  for (const l of state.lines) for (const c of l.codes) {
+    const k = norm(c); if (!k) continue;
+    const arr = codeIndex.get(k) || []; if (!arr.includes(l.id)) arr.push(l.id); codeIndex.set(k, arr);
+  }
+}
+function lookup(code) {
+  const ids = codeIndex.get(norm(code));
+  return ids ? ids.map((id) => state.lines[id]) : null;
+}
+
+// ---------- Leitura do PDF ----------
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+async function pdfToLines(buf) {
+  const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+  const out = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    // agrupa os pedaços de texto pela posição vertical para remontar as linhas da tabela
+    const rows = [];
+    for (const it of tc.items) {
+      if (!it.str || !it.str.trim()) continue;
+      const x = it.transform[4], y = it.transform[5], h = Math.abs(it.transform[3]) || 8;
+      let row = rows.find((r) => Math.abs(r.y - y) < Math.max(2, h * 0.4));
+      if (!row) { row = { y, items: [] }; rows.push(row); }
+      row.items.push({ x, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    for (const r of rows) {
+      r.items.sort((a, b) => a.x - b.x);
+      out.push({ page: p, text: r.items.map((i) => i.s.trim()).join('  ').replace(/\s{3,}/g, '  ') });
+    }
+  }
+  return out;
+}
+
+function buildLines(rawLines) {
+  const min = state.opts.min;
+  const re = /\d+/g;
+  const lines = [];
+  for (const r of rawLines) {
+    // números isolados, e também números com separadores tipo 789.1234.5678-9 ou 789 1234 56789
+    const found = new Set();
+    for (const m of r.text.match(re) || []) if (m.length >= min) found.add(m);
+    for (const m of r.text.match(/\d+(?:[.\- ]\d+)+/g) || []) {
+      const d = digits(m); if (d.length >= min && d.length <= 20) found.add(d);
+    }
+    if (found.size) lines.push({ id: lines.length, page: r.page, text: r.text, codes: [...found], hits: 0 });
+  }
+  return lines;
+}
+
+$('file').addEventListener('change', async (ev) => {
+  const f = ev.target.files[0]; if (!f) return;
+  $('listInfo').textContent = 'Lendo arquivo…';
+  try {
+    let raw;
+    if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') raw = await pdfToLines(await f.arrayBuffer());
+    else raw = (await f.text()).split(/\r?\n/).map((t) => ({ page: 1, text: t }));
+    const lines = buildLines(raw);
+    if (!lines.length) throw new Error('Nenhum número encontrado. O PDF pode ser uma imagem escaneada (sem texto).');
+    if (state.history.length && !confirm('Carregar nova lista e zerar a conferência atual?')) { renderAll(); return; }
+    state.fileName = f.name; state.lines = lines; state.history = [];
+    rebuildIndex(); save(); renderAll();
+  } catch (e) {
+    console.error(e);
+    $('listInfo').textContent = 'Erro: ' + e.message;
+  } finally { ev.target.value = ''; }
+});
+
+// ---------- Câmera ----------
+const video = $('video');
+let stream = null, track = null, scanning = false, busy = false, loopTimer = null;
+let detector = null, zxing = null, lastCode = '', lastCodeAt = 0;
+
+async function startCamera() {
+  if (!navigator.mediaDevices?.getUserMedia) { $('camMsg').textContent = 'Este navegador não permite usar a câmera. Use o Chrome e abra o app por https.'; return; }
+  $('camMsg').textContent = 'Abrindo câmera…';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+  } catch (e) {
+    $('camMsg').innerHTML = 'Não foi possível abrir a câmera (' + e.name + ').<br>Permita o acesso à câmera nas configurações do Chrome.<br><br>';
+    const b = document.createElement('button'); b.className = 'primary'; b.textContent = 'Tentar de novo'; b.onclick = startCamera;
+    $('camMsg').appendChild(b); return;
+  }
+  video.srcObject = stream; await video.play();
+  track = stream.getVideoTracks()[0];
+  try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  $('torchBtn').classList.toggle('hidden', !caps.torch);
+  $('camMsg').classList.add('hidden'); $('camTools').classList.remove('hidden'); $('status').classList.remove('hidden');
+  resume();
+}
+function stopCamera() {
+  pause();
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = track = null; torchOn = false;
+  $('camMsg').innerHTML = ''; const b = document.createElement('button'); b.className = 'primary'; b.textContent = '📷 Abrir câmera';
+  b.onclick = startCamera; $('camMsg').appendChild(b);
+  $('camMsg').classList.remove('hidden'); $('camTools').classList.add('hidden'); $('status').classList.add('hidden');
+}
+let torchOn = false;
+$('torchBtn').onclick = async () => { torchOn = !torchOn; try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) {} };
+$('startBtn').onclick = startCamera;
+$('stopBtn').onclick = stopCamera;
+
+function setStatus(t) { $('status').textContent = t; }
+
+function resume() {
+  if (!stream) return;
+  scanning = true;
+  if (mode === 'barcode') { setStatus('Aponte para o código de barras…'); scanLoop(); }
+  else setStatus('Enquadre o número no retângulo e toque em "Ler número agora"');
+}
+function pause() { scanning = false; clearTimeout(loopTimer); }
+
+// recorta a área do retângulo-guia do vídeo
+function grabGuide(scale = 1) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const box = $('viewer').getBoundingClientRect(), g = $('guide').getBoundingClientRect();
+  // object-fit: cover -> calcula o mapeamento tela -> vídeo
+  const s = Math.max(box.width / vw, box.height / vh);
+  const ox = (vw * s - box.width) / 2, oy = (vh * s - box.height) / 2;
+  const sx = (g.left - box.left + ox) / s, sy = (g.top - box.top + oy) / s;
+  const sw = g.width / s, sh = g.height / s;
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * scale); c.height = Math.round(sh * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+
+let zxTurn = false;
+function grabFull() {
+  const vw = video.videoWidth, vh = video.videoHeight, k = Math.min(1, 1280 / Math.max(vw, vh));
+  const c = document.createElement('canvas'); c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function initBarcode() {
+  if (detector || zxing) return;
+  if ('BarcodeDetector' in window) {
+    try {
+      const formats = await BarcodeDetector.getSupportedFormats();
+      if (formats.length) { detector = new BarcodeDetector({ formats }); return; }
+    } catch (e) {}
+  }
+  await loadScript('https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js');
+  const hints = new Map();
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  zxing = new ZXing.MultiFormatReader(); zxing.setHints(hints);
+}
+
+async function scanLoop() {
+  if (!scanning || mode !== 'barcode') return;
+  try {
+    await initBarcode();
+    let codes = [];
+    if (detector) {
+      codes = (await detector.detect(video)).map((b) => b.rawValue);
+    } else {
+      // alterna entre o quadro inteiro e a área do retângulo (código pequeno/longe)
+      zxTurn = !zxTurn;
+      const c = zxTurn ? grabFull() : grabGuide(1.5);
+      try {
+        const src = new ZXing.HTMLCanvasElementLuminanceSource(c);
+        const r = zxing.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src)));
+        codes = [r.getText()];
+      } catch (e) { /* nada encontrado neste quadro */ }
+    }
+    codes = codes.filter((c) => c && c.trim());
+    if (scanning && codes.length) {
+      const c = codes[0].trim();
+      // evita reler o mesmo produto logo em seguida
+      if (!(c === lastCode && Date.now() - lastCodeAt < 2500)) { handleCode(c, 'Código de barras'); return; }
+    }
+  } catch (e) { console.error(e); setStatus('Erro no leitor: ' + e.message); }
+  loopTimer = setTimeout(scanLoop, 120);
+}
+
+// ---------- OCR (número impresso) ----------
+let ocrWorker = null;
+async function initOcr() {
+  if (ocrWorker) return ocrWorker;
+  setStatus('Baixando leitor de texto (só na 1ª vez)…');
+  await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  ocrWorker = await Tesseract.createWorker('eng');
+  await ocrWorker.setParameters({ tessedit_char_whitelist: '0123456789-./ ', tessedit_pageseg_mode: '6' });
+  return ocrWorker;
+}
+$('ocrBtn').onclick = async () => {
+  if (!stream) { await startCamera(); return; }
+  if (busy) return;
+  busy = true; $('ocrBtn').disabled = true;
+  try {
+    const w = await initOcr();
+    setStatus('Lendo número…');
+    const c = grabGuide(2);
+    // escala de cinza + contraste para ajudar o OCR
+    const ctx = c.getContext('2d'); const img = ctx.getImageData(0, 0, c.width, c.height); const d = img.data;
+    for (let i = 0; i < d.length; i += 4) { const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const v = Math.max(0, Math.min(255, (g - 128) * 1.6 + 128)); d[i] = d[i + 1] = d[i + 2] = v; }
+    ctx.putImageData(img, 0, 0);
+    const { data } = await w.recognize(c);
+    const text = data.text || '';
+    const cands = new Set();
+    for (const m of text.match(/\d+/g) || []) if (m.length >= state.opts.min) cands.add(m);
+    for (const m of text.match(/\d+(?:[.\- ]\d+)+/g) || []) { const x = digits(m); if (x.length >= state.opts.min) cands.add(x); }
+    if (!cands.size) { setStatus('Nenhum número legível. Aproxime e tente de novo.'); return; }
+    const hit = [...cands].find((c) => lookup(c));
+    handleCode(hit || [...cands].sort((a, b) => b.length - a.length)[0], 'Número impresso');
+  } catch (e) { console.error(e); setStatus('Erro no OCR: ' + e.message); }
+  finally { busy = false; $('ocrBtn').disabled = false; }
+};
+
+// ---------- Verificação ----------
+function handleCode(raw, source) {
+  pause();
+  if (!state.lines.length) { alert('Carregue primeiro o PDF da lista de estoque.'); resume(); return; }
+  const matches = lookup(raw);
+  const ok = !!matches;
+  if (ok) matches.forEach((l) => l.hits++);
+  state.history.unshift({ t: Date.now(), code: raw, ok, lineId: ok ? matches[0].id : null, src: source });
+  save(); renderAll();
+  lastCode = raw; lastCodeAt = Date.now();
+  showResult(ok, raw, ok ? matches.map((l) => l.text).join('\n') : 'Não está na lista de estoque');
+}
+
+let ovTimer = null, ovAnim = null;
+function showResult(ok, code, desc) {
+  const ov = $('overlay');
+  ov.className = 'show ' + (ok ? 'good' : 'fail');
+  $('ovIcon').textContent = ok ? '✓' : '✗';
+  $('ovCode').textContent = code; $('ovDesc').textContent = desc;
+  feedback(ok);
+  const delay = Number(state.opts.delay) * 1000;
+  const bar = $('ovBar'); bar.style.transition = 'none'; bar.style.width = '0';
+  $('ovBar').parentElement.classList.toggle('hidden', !delay);
+  if (delay) {
+    requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.transition = `width ${delay}ms linear`; bar.style.width = '100%'; }));
+    ovTimer = setTimeout(nextProduct, delay);
+  }
+}
+function nextProduct() {
+  clearTimeout(ovTimer); $('overlay').className = ''; $('manualInput').value = '';
+  lastCodeAt = Date.now(); resume();
+}
+$('ovNext').onclick = nextProduct;
+$('overlay').addEventListener('click', (e) => { if (e.target === $('overlay')) nextProduct(); });
+
+let audioCtx = null;
+function feedback(ok) {
+  if (!state.opts.sound) return;
+  try { navigator.vibrate && navigator.vibrate(ok ? 120 : [200, 80, 200, 80, 200]); } catch (e) {}
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const tones = ok ? [[880, 0, .12], [1320, .12, .18]] : [[220, 0, .25], [180, .3, .35]];
+    for (const [f, s, d] of tones) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = ok ? 'sine' : 'square'; o.frequency.value = f; g.gain.value = .15;
+      o.connect(g).connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + s); o.stop(audioCtx.currentTime + s + d);
+    }
+  } catch (e) {}
+}
+
+$('manualForm').addEventListener('submit', (e) => {
+  e.preventDefault(); const v = $('manualInput').value.trim(); if (!v) return;
+  $('manualInput').blur(); handleCode(v, 'Digitado');
+});
+
+// ---------- Modo ----------
+$('modeSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  mode = b.dataset.mode;
+  [...$('modeSeg').children].forEach((x) => x.classList.toggle('on', x === b));
+  $('guide').classList.toggle('ocr', mode === 'ocr');
+  $('ocrBtn').classList.toggle('hidden', mode !== 'ocr');
+  pause(); resume();
+});
+
+// ---------- Listas ----------
+$('tabSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  tab = b.dataset.tab; [...$('tabSeg').children].forEach((x) => x.classList.toggle('on', x === b)); renderList();
+});
+$('filter').addEventListener('input', renderList);
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function renderList() {
+  const q = $('filter').value.trim().toLowerCase();
+  let html = '', n = 0;
+  if (tab === 'hist') {
+    for (const h of state.history) {
+      const l = h.lineId != null ? state.lines[h.lineId] : null;
+      const txt = h.code + ' ' + (l ? l.text : '');
+      if (q && !txt.toLowerCase().includes(q)) continue;
+      if (++n > 500) break;
+      html += `<li><span class="dot ${h.ok ? 'ok' : 'bad'}">${h.ok ? '✓' : '✗'}</span><span class="t"><b>${esc(h.code)}</b>
+        <br><small>${l ? esc(l.text) : 'Não encontrado na lista'} · ${new Date(h.t).toLocaleTimeString('pt-BR')}</small></span></li>`;
+    }
+    if (!n) html = '<li class="muted">Nenhuma leitura ainda.</li>';
+  } else {
+    for (const l of state.lines) {
+      if (tab === 'pend' && l.hits) continue;
+      if (q && !l.text.toLowerCase().includes(q)) continue;
+      if (++n > 1000) break;
+      html += `<li><span class="dot ${l.hits ? 'ok' : ''}">${l.hits ? '✓' : '○'}</span><span class="t">${esc(l.text)}
+        <br><small>pág. ${l.page}${l.hits ? ' · lido ' + l.hits + 'x' : ''}</small></span></li>`;
+    }
+    if (!n) html = `<li class="muted">${state.lines.length ? 'Nada aqui.' : 'Carregue o PDF primeiro.'}</li>`;
+  }
+  $('list').innerHTML = html;
+}
+function renderAll() {
+  const total = state.lines.length;
+  $('listName').innerHTML = total ? '<b>' + esc(state.fileName) + '</b>' : '<b>Nenhuma lista carregada</b>';
+  $('listInfo').textContent = total
+    ? `${total} itens com código · ${codeIndex.size} códigos diferentes`
+    : 'Carregue o PDF com a lista de estoque.';
+  $('stTotal').textContent = total;
+  $('stOk').textContent = state.lines.filter((l) => l.hits).length;
+  $('stBad').textContent = state.history.filter((h) => !h.ok).length;
+  renderList();
+}
+
+$('resetBtn').onclick = () => {
+  if (!confirm('Zerar todas as leituras? A lista do PDF continua carregada.')) return;
+  state.history = []; state.lines.forEach((l) => (l.hits = 0)); save(); renderAll();
+};
+$('exportBtn').onclick = () => {
+  const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+  const rows = [['situacao', 'codigo', 'linha_do_pdf', 'pagina', 'vezes_lido']];
+  for (const l of state.lines) rows.push([l.hits ? 'CONFERIDO' : 'PENDENTE', l.codes.join(' / '), l.text, l.page, l.hits]);
+  for (const h of state.history) if (!h.ok) rows.push(['NAO_ENCONTRADO', h.code, '', '', '']);
+  const blob = new Blob(['﻿' + rows.map((r) => r.map(q).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'conferencia-' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+
+// ---------- Ajustes ----------
+function bindOpt(id, key, parse) {
+  const el = $(id);
+  if (el.type === 'checkbox') el.checked = state.opts[key]; else el.value = state.opts[key];
+  el.addEventListener('change', () => {
+    state.opts[key] = el.type === 'checkbox' ? el.checked : parse(el.value);
+    if (key === 'zeros') rebuildIndex();
+    if (key === 'min') alert('Recarregue o PDF para aplicar o novo tamanho mínimo.');
+    save(); renderAll();
+  });
+}
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    if (document.querySelector(`script[src="${src}"]`)) return res();
+    const s = document.createElement('script'); s.src = src; s.onload = res;
+    s.onerror = () => rej(new Error('sem internet para baixar ' + src.split('/')[2])); document.head.appendChild(s);
+  });
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden && stream) stopCamera(); });
+
+// ---------- Início ----------
+load();
+bindOpt('optMin', 'min', (v) => Math.max(1, parseInt(v, 10) || 4));
+bindOpt('optDelay', 'delay', (v) => Math.max(0, parseFloat(v) || 0));
+bindOpt('optZeros', 'zeros');
+bindOpt('optSound', 'sound');
+rebuildIndex(); renderAll();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>

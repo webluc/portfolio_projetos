@@ -1,5 +1,5 @@
 // Cache simples para o app abrir mesmo com internet fraca no estoque.
-const CACHE = 'conferencia-estoque-v1';
+const CACHE = 'conferencia-estoque-v2';
 self.addEventListener('install', (e) => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {

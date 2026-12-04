@@ -64,7 +64,7 @@
   #overlay.good { background: var(--ok); } #overlay.fail { background: var(--bad); }
   #overlay .icon { font-size: 9rem; line-height: 1; font-weight: 700; }
   #overlay .code { font-size: 1.6rem; font-weight: 700; margin-top: 12px; word-break: break-all; }
-  #overlay .desc { margin-top: 10px; font-size: 1.05rem; max-width: 600px; opacity: .95; }
+  #overlay .desc { white-space: pre-line; margin-top: 10px; font-size: 1.05rem; max-width: 600px; opacity: .95; }
   #overlay .next { margin-top: 28px; background: rgba(0,0,0,.25); color: #fff; padding: 14px 28px; font-size: 1.1rem; }
   #overlay .bar { margin-top: 14px; width: 60%; max-width: 300px; height: 6px; background: rgba(255,255,255,.3); border-radius: 3px; overflow: hidden; }
   #overlay .bar i { display: block; height: 100%; width: 0; background: #fff; }
@@ -81,7 +81,8 @@
     <div class="row">
       <div class="grow">
         <div id="listName"><b>Nenhuma lista carregada</b></div>
-        <div class="muted" id="listInfo">Carregue o PDF com a lista de estoque.</div>
+        <div class="muted" id="listInfo">Carregue o PDF da lista de estoque (com o campo LOTE).</div>
+        <a class="muted" href="modelo-estoque.pdf" download style="display:inline-block;margin-top:4px">⬇️ Baixar modelo de PDF</a>
       </div>
       <label class="btn primary" for="file">📄 Carregar PDF</label>
       <input type="file" id="file" accept="application/pdf,.pdf,.txt,.csv" />
@@ -91,24 +92,25 @@
   <!-- 2. Câmera -->
   <section class="card">
     <div class="seg" id="modeSeg" style="margin-bottom:10px">
-      <button data-mode="barcode" class="on">▥ Código de barras</button>
-      <button data-mode="ocr">🔢 Número impresso</button>
+      <button data-mode="barcode" class="on">▥ Código da caixa</button>
+      <button data-mode="ocr">🔤 Texto impresso</button>
     </div>
     <div id="viewer">
       <video id="video" playsinline muted></video>
       <div id="guide"></div>
       <div id="camMsg"><button class="primary" id="startBtn">📷 Abrir câmera</button></div>
       <div id="camTools" class="hidden">
+        <button id="zoomBtn" class="hidden" title="Zoom">🔍 1x</button>
         <button id="torchBtn" class="hidden" title="Lanterna">🔦</button>
         <button id="stopBtn" title="Fechar câmera">✕</button>
       </div>
       <div id="status" class="hidden"></div>
     </div>
     <div class="row" style="margin-top:10px">
-      <button class="primary grow hidden" id="ocrBtn">🔢 Ler número agora</button>
+      <button class="primary grow hidden" id="ocrBtn">🔤 Ler texto agora</button>
     </div>
     <form class="row" id="manualForm" style="margin-top:10px">
-      <input class="grow" type="text" id="manualInput" inputmode="numeric" placeholder="Ou digite o código…" autocomplete="off" />
+      <input class="grow" type="text" id="manualInput" autocapitalize="characters" placeholder="Ou digite o lote…" autocomplete="off" />
       <button type="submit">Verificar</button>
     </form>
   </section>
@@ -139,13 +141,10 @@
   <section class="card">
     <details>
       <summary>⚙️ Ajustes</summary>
-      <label style="display:block;margin-top:10px">Tamanho mínimo do código (dígitos)
-        <input type="number" id="optMin" min="1" max="20" value="4" /></label>
       <label style="display:block;margin-top:10px">Liberar câmera para o próximo após (segundos, 0 = tocar para continuar)
         <input type="number" id="optDelay" min="0" max="30" step="0.5" value="2" /></label>
-      <label class="chk"><input type="checkbox" id="optZeros" checked /> Ignorar zeros à esquerda (EAN/UPC)</label>
       <label class="chk"><input type="checkbox" id="optSound" checked /> Som e vibração</label>
-      <p class="muted">O app procura no PDF todos os números com pelo menos o tamanho mínimo acima. Tudo fica salvo neste celular.</p>
+      <p class="muted">O app confere só o campo LOTE do PDF (“LOTE:” como no relatório Itens do Estoque, ou uma coluna “Lote”). Na caixa, o lote é lido do código GS1/DataMatrix, ou do texto impresso. O lote pode estar com ou sem o “10” na frente. Tudo fica salvo neste celular.</p>
     </details>
   </section>
 
@@ -168,7 +167,7 @@ const STORE_KEY = 'conferencia-estoque-v1';
 let state = {
   fileName: '', lines: [],          // [{id, text, page, codes:[raw], hits}]
   history: [],                      // [{t, code, ok, lineId}]
-  opts: { min: 4, delay: 2, zeros: true, sound: true },
+  opts: { delay: 2, sound: true },
 };
 let codeIndex = new Map();          // código normalizado -> [lineId]
 let mode = 'barcode', tab = 'hist';
@@ -179,22 +178,86 @@ function load() {
 }
 
 const digits = (s) => String(s).replace(/\D/g, '');
-function norm(code) {
-  let d = digits(code);
-  if (state.opts.zeros) d = d.replace(/^0+(?=\d)/, '');
-  return d;
+const clean = (s) => String(s).toUpperCase().replace(/[^0-9A-Z]/g, '');
+function key(s) {
+  return clean(s);
 }
+// Variantes de um código: como está e sem o prefixo "10" (identificador de lote do GS1,
+// que alguns sistemas gravam junto com o lote: 10R45514534 = lote R45514534).
+function variants(c) {
+  const k = clean(c), v = [k];
+  if (k.startsWith('10') && k.length - 2 >= 6) v.push(k.slice(2));
+  return v;
+}
+let containList = [];               // [{s, f, ids}] para achar o lote "dentro" de um código GS1
+let fuzzyIndex = new Map();         // forma "parecida" do lote -> [lineId]
+// Letras e números que a leitura de texto costuma confundir viram o mesmo caractere.
+const fz = (s) => clean(s).replace(/[OQD]/g, '0').replace(/[IL]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6');
 function rebuildIndex() {
-  codeIndex = new Map();
-  for (const l of state.lines) for (const c of l.codes) {
-    const k = norm(c); if (!k) continue;
+  codeIndex = new Map(); fuzzyIndex = new Map();
+  const cont = new Map();
+  for (const l of state.lines) for (const c of l.codes) for (const v of variants(c)) {
+    if (v.length < 4) continue;
+    const k = key(v);
     const arr = codeIndex.get(k) || []; if (!arr.includes(l.id)) arr.push(l.id); codeIndex.set(k, arr);
+    const fk = fz(v), fa = fuzzyIndex.get(fk) || []; if (!fa.includes(l.id)) fa.push(l.id); fuzzyIndex.set(fk, fa);
+    if (v.length >= 6) { const a = cont.get(v) || []; if (!a.includes(l.id)) a.push(l.id); cont.set(v, a); }
   }
+  containList = [...cont].map(([s, ids]) => ({ s, f: fz(s), ids })).sort((a, b) => b.s.length - a.s.length);
 }
-function lookup(code) {
-  const ids = codeIndex.get(norm(code));
-  return ids ? ids.map((id) => state.lines[id]) : null;
+
+// Lê os campos de um código GS1 (DataMatrix / GS1-128 das caixas) e devolve os lotes (AI 10).
+const GS1_FIXED = { '00': 18, '01': 14, '02': 14, '11': 6, '12': 6, '13': 6, '15': 6, '16': 6, '17': 6, '20': 2 };
+function gs1Lots(raw) {
+  let s = String(raw).replace(/^\][A-Za-z]\d/, '').replace(/[()]/g, '');
+  const GS = '\x1d', lots = [];
+  let i = 0, n = 0;
+  while (i < s.length && n++ < 20) {
+    if (s[i] === GS) { i++; continue; }
+    const a2 = s.substr(i, 2), a4 = s.substr(i, 4);
+    if (GS1_FIXED[a2]) { i += 2 + GS1_FIXED[a2]; continue; }
+    if (/^3\d\d\d$/.test(a4)) { i += 4 + 6; continue; }        // medidas (310x…369x)
+    if (a4 === '7003') { i += 4 + 10; continue; }
+    let len = 0;
+    if (/^(10|21|22|30|37|9\d)$/.test(a2)) len = 2;
+    else if (/^(24[0-3]|25[0-4]|400|401|402|403|42[0-3])$/.test(s.substr(i, 3))) len = 3;
+    else if (/^(71[0-4]\d|723\d|7240)$/.test(a4)) len = 4;
+    if (!len) break;
+    let end = s.indexOf(GS, i + len); if (end < 0) end = s.length;
+    if (a2 === '10' && len === 2) lots.push(s.slice(i + 2, end));
+    i = end;
+  }
+  return lots.filter((x) => clean(x).length >= 3);
 }
+
+// Procura o código lido na lista, do mais exato para o mais tolerante:
+// 1) exato (com/sem "10")  2) lote de dentro do GS1  3) lote do PDF dentro do código lido
+// 4) parte lida (8+ caracteres) que só existe num lote do PDF  5) o mesmo, tolerando 0/O, 8/B, 1/I…
+function findMatch(raw) {
+  const res = (ids, code) => ({ lines: [...new Set(ids)].map((id) => state.lines[id]), code });
+  const oneLot = (ids) => new Set(ids.map((id) => clean(state.lines[id].lote || id))).size === 1;
+  const cands = [raw, ...gs1Lots(raw)];
+  for (const c of cands) for (const v of variants(c)) {
+    const ids = codeIndex.get(key(v));
+    if (ids) return res(ids, c);
+  }
+  const cr = clean(raw);
+  if (cr.length >= 8) for (const e of containList) if (cr.includes(e.s)) return res(e.ids, e.s);
+  for (const c of cands) {
+    const cc = clean(c);
+    if (cc.length < 8) continue;
+    const ids = containList.filter((e) => e.s.includes(cc)).flatMap((e) => e.ids);
+    if (ids.length && oneLot(ids)) return res(ids, c);
+  }
+  for (const c of cands) for (const v of variants(c)) {
+    const ids = fuzzyIndex.get(fz(v));
+    if (ids && v.length >= 6 && oneLot(ids)) return res(ids, c);
+  }
+  const fr = fz(raw);
+  if (fr.length >= 8) for (const e of containList) if (e.s.length >= 8 && fr.includes(e.f) && oneLot(e.ids)) return res(e.ids, e.s);
+  return null;
+}
+function lookup(code) { const m = findMatch(code); return m ? m.lines : null; }
 
 // ---------- Leitura do PDF ----------
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -217,26 +280,64 @@ async function pdfToLines(buf) {
     rows.sort((a, b) => b.y - a.y);
     for (const r of rows) {
       r.items.sort((a, b) => a.x - b.x);
-      out.push({ page: p, text: r.items.map((i) => i.s.trim()).join('  ').replace(/\s{3,}/g, '  ') });
+      out.push({ page: p, cells: r.items, text: r.items.map((i) => i.s.trim()).join('  ').replace(/\s{3,}/g, '  ') });
     }
   }
   return out;
 }
 
-function buildLines(rawLines) {
-  const min = state.opts.min;
-  const re = /\d+/g;
-  const lines = [];
-  for (const r of rawLines) {
-    // números isolados, e também números com separadores tipo 789.1234.5678-9 ou 789 1234 56789
-    const found = new Set();
-    for (const m of r.text.match(re) || []) if (m.length >= min) found.add(m);
-    for (const m of r.text.match(/\d+(?:[.\- ]\d+)+/g) || []) {
-      const d = digits(m); if (d.length >= min && d.length <= 20) found.add(d);
+// Relatório com "VAL: … LOTE: … QTD: …" abaixo de cada produto: cada lote vira um item.
+function buildLotReport(raw) {
+  const lines = []; let prod = '', cont = false;
+  for (const r of raw) {
+    const t = r.text.trim();
+    const m = t.match(/(?:^|\s)LOTE:\s*(\S*)/i);
+    if (m && /VAL:|QTD:/i.test(t)) {
+      const lote = m[1] || '';
+      const val = (t.match(/VAL:\s*(\d[\d\/.\-]*)/i) || [])[1] || '';
+      const qtd = parseInt((t.match(/QTD:\s*(\d+)/i) || [])[1] || '0', 10);
+      const ok = clean(lote).length >= 4;
+      lines.push({ id: lines.length, page: r.page, prod, lote, val, qtd, codes: ok ? [lote] : [], bad: !ok, hits: 0,
+        text: `${prod} · Lote ${lote || '(vazio)'} · Val ${val} · Qtd ${qtd}` });
+      cont = false; continue;
     }
-    if (found.size) lines.push({ id: lines.length, page: r.page, text: r.text, codes: [...found], hits: 0 });
+    if (/^\d+\s*-\s/.test(t) && /Total:/i.test(t)) { prod = t.replace(/\s*Total:.*$/i, '').replace(/\s+/g, ' ').trim(); cont = true; continue; }
+    // descrição do produto que quebrou em duas linhas
+    if (cont && (!r.cells || r.cells.length === 1) && !/P[aá]gina\s*\d|ITENS DO ESTOQUE/i.test(t)) { prod += ' ' + t.replace(/\s+/g, ' '); continue; }
+    cont = false;
   }
   return lines;
+}
+
+// Tabela com cabeçalho (ex.: modelo ID | Descrição | Lote | Qtd): lê o lote da coluna "Lote"
+// e usa as outras colunas só para mostrar na tela.
+const HEADS = { lote: /^lote$/i, qtd: /^(qtd|qtde|quant\.?|quantidade)$/i, val: /^(val\.?|validade)$/i,
+  id: /^(id|c[oó]d\.?|c[oó]digo)$/i, desc: /^(descri[cç][aã]o|produto|apresenta[cç][aã]o produto)$/i };
+function buildLotTable(raw) {
+  const lines = []; let cols = null;
+  for (const r of raw) {
+    const cells = r.cells || [];
+    if (cells.length >= 2 && cells.some((c) => HEADS.lote.test(c.s.trim()))) {
+      cols = cells.map((c, k) => ({ x: c.x, name: Object.keys(HEADS).find((h) => HEADS[h].test(c.s.trim())) || 'outro',
+        from: k ? (cells[k - 1].x + c.x) / 2 : -Infinity, to: cells[k + 1] ? (c.x + cells[k + 1].x) / 2 : Infinity }));
+      continue;                       // cabeçalho (repetido em cada página) não é item
+    }
+    if (!cols) continue;              // título, data etc. antes do cabeçalho
+    const f = {};
+    for (const c of cells) { const col = cols.find((k) => c.x >= k.from && c.x < k.to); if (col) f[col.name] = ((f[col.name] || '') + ' ' + c.s).trim(); }
+    if (!f.lote) continue;
+    const lote = f.lote, ok = clean(lote).length >= 4, qtd = parseInt(digits(f.qtd || ''), 10) || 0;
+    const prod = [f.id, f.desc].filter(Boolean).join(' - ');
+    lines.push({ id: lines.length, page: r.page, prod, lote, val: f.val || '', qtd, codes: ok ? [lote] : [], bad: !ok, hits: 0,
+      text: `${prod} · Lote ${lote}` + (f.val ? ` · Val ${f.val}` : '') + (qtd ? ` · Qtd ${qtd}` : '') });
+  }
+  return lines;
+}
+
+// Só o campo LOTE é conferido.
+function buildLines(rawLines) {
+  if (rawLines.some((r) => /(?:^|\s)LOTE:/i.test(r.text) && /VAL:|QTD:/i.test(r.text))) return buildLotReport(rawLines);
+  return buildLotTable(rawLines);
 }
 
 $('file').addEventListener('change', async (ev) => {
@@ -247,7 +348,7 @@ $('file').addEventListener('change', async (ev) => {
     if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') raw = await pdfToLines(await f.arrayBuffer());
     else raw = (await f.text()).split(/\r?\n/).map((t) => ({ page: 1, text: t }));
     const lines = buildLines(raw);
-    if (!lines.length) throw new Error('Nenhum número encontrado. O PDF pode ser uma imagem escaneada (sem texto).');
+    if (!lines.length) throw new Error('Nenhum LOTE encontrado. O PDF precisa ter o campo “LOTE:” (como o relatório Itens do Estoque) ou uma coluna “Lote”. PDF escaneado (foto) não funciona.');
     if (state.history.length && !confirm('Carregar nova lista e zerar a conferência atual?')) { renderAll(); return; }
     state.fileName = f.name; state.lines = lines; state.history = [];
     rebuildIndex(); save(); renderAll();
@@ -279,6 +380,8 @@ async function startCamera() {
   try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   const caps = track.getCapabilities ? track.getCapabilities() : {};
   $('torchBtn').classList.toggle('hidden', !caps.torch);
+  zoomCaps = caps.zoom && caps.zoom.max > 1 ? caps.zoom : null; zoomLevel = 1;
+  $('zoomBtn').classList.toggle('hidden', !zoomCaps); $('zoomBtn').textContent = '🔍 1x';
   $('camMsg').classList.add('hidden'); $('camTools').classList.remove('hidden'); $('status').classList.remove('hidden');
   resume();
 }
@@ -291,6 +394,15 @@ function stopCamera() {
   $('camMsg').classList.remove('hidden'); $('camTools').classList.add('hidden'); $('status').classList.add('hidden');
 }
 let torchOn = false;
+// zoom: 1x → 2x → 3x → 1x (para códigos pequenos, sem precisar encostar a câmera)
+let zoomCaps = null, zoomLevel = 1;
+$('zoomBtn').onclick = async () => {
+  if (!zoomCaps) return;
+  const steps = [1, 2, 3].filter((z) => z >= zoomCaps.min && z <= zoomCaps.max);
+  zoomLevel = steps[(steps.indexOf(zoomLevel) + 1) % steps.length] || zoomCaps.min;
+  try { await track.applyConstraints({ advanced: [{ zoom: zoomLevel }] }); } catch (e) {}
+  $('zoomBtn').textContent = '🔍 ' + zoomLevel + 'x';
+};
 $('torchBtn').onclick = async () => { torchOn = !torchOn; try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) {} };
 $('startBtn').onclick = startCamera;
 $('stopBtn').onclick = stopCamera;
@@ -300,8 +412,8 @@ function setStatus(t) { $('status').textContent = t; }
 function resume() {
   if (!stream) return;
   scanning = true;
-  if (mode === 'barcode') { setStatus('Aponte para o código de barras…'); scanLoop(); }
-  else setStatus('Enquadre o número no retângulo e toque em "Ler número agora"');
+  if (mode === 'barcode') { setStatus('Aponte para o código com o lote (GS1 / DataMatrix)…'); scanLoop(); }
+  else setStatus('Enquadre o lote no retângulo e toque em "Ler texto agora"');
 }
 function pause() { scanning = false; clearTimeout(loopTimer); }
 
@@ -340,6 +452,7 @@ async function initBarcode() {
   await loadScript('https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js');
   const hints = new Map();
   hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  hints.set(ZXing.DecodeHintType.ASSUME_GS1, true);
   zxing = new ZXing.MultiFormatReader(); zxing.setHints(hints);
 }
 
@@ -349,7 +462,7 @@ async function scanLoop() {
     await initBarcode();
     let codes = [];
     if (detector) {
-      codes = (await detector.detect(video)).map((b) => b.rawValue);
+      codes = (await detector.detect(video)).map((b) => ({ v: b.rawValue, f: b.format }));
     } else {
       // alterna entre o quadro inteiro e a área do retângulo (código pequeno/longe)
       zxTurn = !zxTurn;
@@ -357,12 +470,19 @@ async function scanLoop() {
       try {
         const src = new ZXing.HTMLCanvasElementLuminanceSource(c);
         const r = zxing.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src)));
-        codes = [r.getText()];
+        codes = [{ v: r.getText(), f: String(ZXing.BarcodeFormat[r.getBarcodeFormat()] || '').toLowerCase() }];
       } catch (e) { /* nada encontrado neste quadro */ }
     }
-    codes = codes.filter((c) => c && c.trim());
+    codes = codes.filter((c) => c.v && c.v.trim());
+    // Conferindo por lote: o EAN/UPC da caixa só tem o código do produto, não o lote. Ignora.
+    {
+      const n = codes.length;
+      codes = codes.filter((c) => !/^(ean|upc)/.test(c.f.replace(/_/g, '')) && !/^\d{8}$|^\d{12,13}$/.test(c.v.trim()));
+      if (n && !codes.length) setStatus('Esse é o código do produto (EAN). Aponte para o código com o lote.');
+    }
     if (scanning && codes.length) {
-      const c = codes[0].trim();
+      const hit = codes.find((c) => findMatch(c.v.trim()));
+      const c = (hit || codes[0]).v.trim();
       // evita reler o mesmo produto logo em seguida
       if (!(c === lastCode && Date.now() - lastCodeAt < 2500)) { handleCode(c, 'Código de barras'); return; }
     }
@@ -377,7 +497,7 @@ async function initOcr() {
   setStatus('Baixando leitor de texto (só na 1ª vez)…');
   await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
   ocrWorker = await Tesseract.createWorker('eng');
-  await ocrWorker.setParameters({ tessedit_char_whitelist: '0123456789-./ ', tessedit_pageseg_mode: '6' });
+  await ocrWorker.setParameters({ tessedit_char_whitelist: '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-./: ', tessedit_pageseg_mode: '6' });
   return ocrWorker;
 }
 $('ocrBtn').onclick = async () => {
@@ -396,11 +516,13 @@ $('ocrBtn').onclick = async () => {
     const { data } = await w.recognize(c);
     const text = data.text || '';
     const cands = new Set();
-    for (const m of text.match(/\d+/g) || []) if (m.length >= state.opts.min) cands.add(m);
-    for (const m of text.match(/\d+(?:[.\- ]\d+)+/g) || []) { const x = digits(m); if (x.length >= state.opts.min) cands.add(x); }
-    if (!cands.size) { setStatus('Nenhum número legível. Aproxime e tente de novo.'); return; }
-    const hit = [...cands].find((c) => lookup(c));
-    handleCode(hit || [...cands].sort((a, b) => b.length - a.length)[0], 'Número impresso');
+    const up = text.toUpperCase().replace(/\b(LOT|LOTE|LOTNO|BATCH)\b[:.]?/g, ' ');
+    for (const m of up.match(/[0-9A-Z]+/g) || []) if (m.length >= 4 && /\d/.test(m)) cands.add(m);
+    for (const m of up.match(/\d+(?:[.\- ]\d+)+/g) || []) { const x = digits(m); if (x.length >= 4) cands.add(x); }
+    if (!cands.size && up.replace(/[^0-9A-Z]/g, '').length < 8) { setStatus('Nada legível. Aproxime e tente de novo.'); return; }
+    let hit = [...cands].find((c) => findMatch(c));
+    if (!hit) { const all = up.replace(/[^0-9A-Z\n]/g, '').split('\n').concat(up.replace(/[^0-9A-Z]/g, '')).find((t) => t.length >= 8 && findMatch(t)); if (all) hit = all; }
+    handleCode(hit || [...cands].sort((a, b) => b.length - a.length)[0], 'Texto impresso');
   } catch (e) { console.error(e); setStatus('Erro no OCR: ' + e.message); }
   finally { busy = false; $('ocrBtn').disabled = false; }
 };
@@ -408,14 +530,23 @@ $('ocrBtn').onclick = async () => {
 // ---------- Verificação ----------
 function handleCode(raw, source) {
   pause();
-  if (!state.lines.length) { alert('Carregue primeiro o PDF da lista de estoque.'); resume(); return; }
-  const matches = lookup(raw);
-  const ok = !!matches;
-  if (ok) matches.forEach((l) => l.hits++);
-  state.history.unshift({ t: Date.now(), code: raw, ok, lineId: ok ? matches[0].id : null, src: source });
+  if (!state.lines.length) { alert('Carregue primeiro o PDF da lista de estoque (com o campo LOTE).'); resume(); return; }
+  const m = findMatch(raw);
+  const ok = !!m;
+  // mesmo lote em mais de um produto: conta no primeiro que ainda tem saldo
+  let target = null;
+  if (ok) { target = m.lines.find((l) => l.hits < (l.qtd || 1)) || m.lines[0]; target.hits++; }
+  const shown = ok ? (target.lote || m.code) : raw;
+  state.history.unshift({ t: Date.now(), code: ok ? shown : String(raw).replace(/\x1d/g, '␝'), raw, ok, lineId: ok ? target.id : null, src: source });
   save(); renderAll();
   lastCode = raw; lastCodeAt = Date.now();
-  showResult(ok, raw, ok ? matches.map((l) => l.text).join('\n') : 'Não está na lista de estoque');
+  let desc = 'Não está na lista de estoque' + (source !== 'Digitado' ? `\nLido (${source}): ${String(raw).replace(/\x1d/g, '␝')}` : '');
+  if (ok) {
+    desc = target.prod != null ? [target.prod, [target.val && 'Validade ' + target.val, target.qtd && 'Qtd no PDF: ' + target.qtd].filter(Boolean).join(' · ')].filter(Boolean).join('\n') : target.text;
+    if (target.qtd) desc += `\nConferido ${target.hits} de ${target.qtd}` + (target.hits > target.qtd ? ' ⚠️ acima da quantidade' : '');
+    if (m.lines.length > 1) desc += `\n(este lote aparece em ${m.lines.length} produtos)`;
+  }
+  showResult(ok, ok ? 'Lote ' + shown : 'Lote não encontrado', desc);
 }
 
 let ovTimer = null, ovAnim = null;
@@ -494,11 +625,17 @@ function renderList() {
     if (!n) html = '<li class="muted">Nenhuma leitura ainda.</li>';
   } else {
     for (const l of state.lines) {
-      if (tab === 'pend' && l.hits) continue;
+      const need = l.qtd || 1, done = l.hits >= need;
+      if (tab === 'pend' && done) continue;
       if (q && !l.text.toLowerCase().includes(q)) continue;
       if (++n > 1000) break;
-      html += `<li><span class="dot ${l.hits ? 'ok' : ''}">${l.hits ? '✓' : '○'}</span><span class="t">${esc(l.text)}
-        <br><small>pág. ${l.page}${l.hits ? ' · lido ' + l.hits + 'x' : ''}</small></span></li>`;
+      const icon = l.bad ? '⚠️' : done ? '✓' : l.hits ? '◐' : '○';
+      const cnt = l.qtd ? ` · conferido ${l.hits} de ${l.qtd}` : (l.hits ? ' · lido ' + l.hits + 'x' : '');
+      const main = l.prod != null
+        ? `<b>Lote ${esc(l.lote || '(vazio no PDF)')}</b><br><small>${esc([l.prod, l.val && 'Val ' + l.val].filter(Boolean).join(' · '))}</small>`
+        : esc(l.text);
+      html += `<li><span class="dot ${done ? 'ok' : ''}">${icon}</span><span class="t">${main}
+        <br><small>pág. ${l.page}${cnt}${l.bad ? ' · lote inválido no PDF, não dá para conferir' : ''}</small></span></li>`;
     }
     if (!n) html = `<li class="muted">${state.lines.length ? 'Nada aqui.' : 'Carregue o PDF primeiro.'}</li>`;
   }
@@ -508,8 +645,9 @@ function renderAll() {
   const total = state.lines.length;
   $('listName').innerHTML = total ? '<b>' + esc(state.fileName) + '</b>' : '<b>Nenhuma lista carregada</b>';
   $('listInfo').textContent = total
-    ? `${total} itens com código · ${codeIndex.size} códigos diferentes`
-    : 'Carregue o PDF com a lista de estoque.';
+    ? `${total} lotes · conferindo pelo LOTE`
+      + (state.lines.some((l) => l.bad) ? ` · ${state.lines.filter((l) => l.bad).length} sem lote válido` : '')
+    : 'Carregue o PDF da lista de estoque (com o campo LOTE).';
   $('stTotal').textContent = total;
   $('stOk').textContent = state.lines.filter((l) => l.hits).length;
   $('stBad').textContent = state.history.filter((h) => !h.ok).length;
@@ -522,9 +660,13 @@ $('resetBtn').onclick = () => {
 };
 $('exportBtn').onclick = () => {
   const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-  const rows = [['situacao', 'codigo', 'linha_do_pdf', 'pagina', 'vezes_lido']];
-  for (const l of state.lines) rows.push([l.hits ? 'CONFERIDO' : 'PENDENTE', l.codes.join(' / '), l.text, l.page, l.hits]);
-  for (const h of state.history) if (!h.ok) rows.push(['NAO_ENCONTRADO', h.code, '', '', '']);
+  const rows = [['situacao', 'lote_ou_codigo', 'produto', 'validade', 'qtd_pdf', 'conferido', 'pagina']];
+  for (const l of state.lines) {
+    const need = l.qtd || 1;
+    const sit = l.bad ? 'LOTE_INVALIDO' : l.hits === 0 ? 'PENDENTE' : l.hits < need ? 'PARCIAL' : l.hits > need ? 'ACIMA' : 'CONFERIDO';
+    rows.push([sit, l.lote != null ? l.lote : l.codes.join(' / '), l.prod != null ? l.prod : l.text, l.val || '', l.qtd || '', l.hits, l.page]);
+  }
+  for (const h of state.history) if (!h.ok) rows.push(['NAO_ENCONTRADO', h.code, '', '', '', '', '']);
   const blob = new Blob(['﻿' + rows.map((r) => r.map(q).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = 'conferencia-' + new Date().toISOString().slice(0, 10) + '.csv'; a.click();
@@ -537,9 +679,7 @@ function bindOpt(id, key, parse) {
   if (el.type === 'checkbox') el.checked = state.opts[key]; else el.value = state.opts[key];
   el.addEventListener('change', () => {
     state.opts[key] = el.type === 'checkbox' ? el.checked : parse(el.value);
-    if (key === 'zeros') rebuildIndex();
-    if (key === 'min') alert('Recarregue o PDF para aplicar o novo tamanho mínimo.');
-    save(); renderAll();
+      save(); renderAll();
   });
 }
 
@@ -555,9 +695,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && str
 
 // ---------- Início ----------
 load();
-bindOpt('optMin', 'min', (v) => Math.max(1, parseInt(v, 10) || 4));
 bindOpt('optDelay', 'delay', (v) => Math.max(0, parseFloat(v) || 0));
-bindOpt('optZeros', 'zeros');
 bindOpt('optSound', 'sound');
 rebuildIndex(); renderAll();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

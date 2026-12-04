@@ -549,7 +549,11 @@ function handleCode(raw, source) {
   if (ok) {
     desc = target.prod != null ? [target.prod, [target.val && 'Validade ' + target.val, target.qtd && 'Qtd no PDF: ' + target.qtd].filter(Boolean).join(' · ')].filter(Boolean).join('\n') : target.text;
     if (target.qtd) desc += `\nConferido ${target.hits} de ${target.qtd}` + (target.hits > target.qtd ? ' ⚠️ acima da quantidade' : '');
-    if (m.lines.length > 1) desc += `\n(este lote aparece em ${m.lines.length} produtos)`;
+    desc += `\n📄 Página ${target.page} do PDF`;
+    if (m.lines.length > 1) {
+      const outras = [...new Set(m.lines.filter((l) => l !== target).map((l) => l.page))];
+      desc += `\n(este lote aparece em ${m.lines.length} produtos — também na pág. ${outras.join(', ')})`;
+    }
   }
   showResult(ok, ok ? 'Lote ' + shown : 'Lote não encontrado', desc);
 }
@@ -625,7 +629,7 @@ function renderList() {
       if (q && !txt.toLowerCase().includes(q)) continue;
       if (++n > 500) break;
       html += `<li><span class="dot ${h.ok ? 'ok' : 'bad'}">${h.ok ? '✓' : '✗'}</span><span class="t"><b>${esc(h.code)}</b>
-        <br><small>${l ? esc(l.text) : 'Não encontrado na lista'} · ${new Date(h.t).toLocaleTimeString('pt-BR')}</small></span></li>`;
+        <br><small>${l ? esc(l.text) + ' · pág. ' + l.page : 'Não encontrado na lista'} · ${new Date(h.t).toLocaleTimeString('pt-BR')}</small></span></li>`;
     }
     if (!n) html = '<li class="muted">Nenhuma leitura ainda.</li>';
   } else {

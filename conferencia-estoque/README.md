@@ -7,9 +7,11 @@ App web (funciona no Chrome do Android, pode ser instalado na tela inicial) para
 3. Se o lote estiver no PDF aparece um **✓ verde** com produto, validade e "conferido X de Qtd"; se não estiver, um **✗ vermelho**. Depois de 2 segundos (ajustável) a câmera é liberada para o próximo produto.
 
 ## Qual campo é conferido
-- **Relatório "Itens do Estoque"** (linhas `VAL: … LOTE: … QTD: …` abaixo de cada produto): confere pelo **LOTE**. Cada lote é um item, com a quantidade do PDF.
-- **Tabela com cabeçalho** (ex.: `modelo-estoque.pdf` / `.xlsx`): confere pela coluna **Lote**; se não houver, pela coluna **ID** / Código / EAN.
-- Outro formato: usa todos os números com 4+ dígitos.
+Só o **LOTE**. O PDF pode ser:
+- o **relatório "Itens do Estoque"** (linhas `VAL: … LOTE: … QTD: …` abaixo de cada produto), ou
+- uma **tabela com coluna "Lote"** (ex.: `modelo-estoque.pdf` / `.xlsx`; as outras colunas só aparecem na tela).
+
+PDF sem campo LOTE é recusado com uma mensagem de erro.
 
 ## Lote e código GS1
 - As caixas costumam ter um código GS1 (DataMatrix ou GS1-128) com GTIN, validade e lote juntos. O app extrai o lote (campo `10`) desse código.
@@ -23,5 +25,5 @@ Extras: digitação manual do código, lanterna, lista de pendentes, histórico 
 ## Observações
 - A câmera só funciona em página **https** (ex.: GitHub Pages).
 - O PDF precisa ter texto selecionável. PDF escaneado (só imagem) não funciona.
-- Em códigos só numéricos, zeros à esquerda são ignorados (ex.: `001234` = `1234`). Dá para desligar em *Ajustes*.
+- O lote é comparado exatamente (maiúsculas/minúsculas, espaços e traços não importam: `pf-01` = `PF01`).
 - Código de barras usa o leitor nativo do Chrome (BarcodeDetector) e, se não houver, a biblioteca ZXing. O modo número impresso usa Tesseract.js (baixa ~10 MB na primeira vez).

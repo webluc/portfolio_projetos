@@ -81,7 +81,7 @@
     <div class="row">
       <div class="grow">
         <div id="listName"><b>Nenhuma lista carregada</b></div>
-        <div class="muted" id="listInfo">Carregue o PDF com a lista de estoque.</div>
+        <div class="muted" id="listInfo">Carregue o PDF da lista de estoque (com o campo LOTE).</div>
         <a class="muted" href="modelo-estoque.pdf" download style="display:inline-block;margin-top:4px">⬇️ Baixar modelo de PDF</a>
       </div>
       <label class="btn primary" for="file">📄 Carregar PDF</label>
@@ -92,7 +92,7 @@
   <!-- 2. Câmera -->
   <section class="card">
     <div class="seg" id="modeSeg" style="margin-bottom:10px">
-      <button data-mode="barcode" class="on">▥ Código de barras</button>
+      <button data-mode="barcode" class="on">▥ Código da caixa</button>
       <button data-mode="ocr">🔤 Texto impresso</button>
     </div>
     <div id="viewer">
@@ -109,7 +109,7 @@
       <button class="primary grow hidden" id="ocrBtn">🔤 Ler texto agora</button>
     </div>
     <form class="row" id="manualForm" style="margin-top:10px">
-      <input class="grow" type="text" id="manualInput" inputmode="numeric" placeholder="Ou digite o código…" autocomplete="off" />
+      <input class="grow" type="text" id="manualInput" autocapitalize="characters" placeholder="Ou digite o lote…" autocomplete="off" />
       <button type="submit">Verificar</button>
     </form>
   </section>
@@ -140,13 +140,10 @@
   <section class="card">
     <details>
       <summary>⚙️ Ajustes</summary>
-      <label style="display:block;margin-top:10px">Tamanho mínimo do código (só para PDF sem campo LOTE nem coluna Lote/ID)
-        <input type="number" id="optMin" min="1" max="20" value="4" /></label>
       <label style="display:block;margin-top:10px">Liberar câmera para o próximo após (segundos, 0 = tocar para continuar)
         <input type="number" id="optDelay" min="0" max="30" step="0.5" value="2" /></label>
-      <label class="chk"><input type="checkbox" id="optZeros" checked /> Ignorar zeros à esquerda (EAN/UPC)</label>
       <label class="chk"><input type="checkbox" id="optSound" checked /> Som e vibração</label>
-      <p class="muted">Relatório com “LOTE:” ou tabela com coluna “Lote”: confere pelo lote (também lido de dentro do código GS1 da caixa). Sem lote, usa a coluna “ID”/“Código”/“EAN”; sem nenhuma dessas, usa todos os números com pelo menos o tamanho mínimo acima. Tudo fica salvo neste celular.</p>
+      <p class="muted">O app confere só o campo LOTE do PDF (“LOTE:” como no relatório Itens do Estoque, ou uma coluna “Lote”). Na caixa, o lote é lido do código GS1/DataMatrix, ou do texto impresso. O lote pode estar com ou sem o “10” na frente. Tudo fica salvo neste celular.</p>
     </details>
   </section>
 
@@ -169,7 +166,7 @@ const STORE_KEY = 'conferencia-estoque-v1';
 let state = {
   fileName: '', lines: [],          // [{id, text, page, codes:[raw], hits}]
   history: [],                      // [{t, code, ok, lineId}]
-  opts: { min: 4, delay: 2, zeros: true, sound: true },
+  opts: { delay: 2, sound: true },
 };
 let codeIndex = new Map();          // código normalizado -> [lineId]
 let mode = 'barcode', tab = 'hist';
@@ -182,9 +179,7 @@ function load() {
 const digits = (s) => String(s).replace(/\D/g, '');
 const clean = (s) => String(s).toUpperCase().replace(/[^0-9A-Z]/g, '');
 function key(s) {
-  let k = clean(s);
-  if (state.opts.zeros && /^\d+$/.test(k)) k = k.replace(/^0+(?=\d)/, '');
-  return k;
+  return clean(s);
 }
 // Variantes de um código: como está e sem o prefixo "10" (identificador de lote do GS1,
 // que alguns sistemas gravam junto com o lote: 10R45514534 = lote R45514534).
@@ -293,48 +288,36 @@ function buildLotReport(raw) {
   return lines;
 }
 
-// Tabela com cabeçalho: usa a coluna "Lote" (ou, se não houver, "ID"/"Código"/"EAN").
-const LOT_HEAD = /^lote$/i;
-const ID_HEAD = /^(id|c[oó]d\.?|c[oó]digo|ean|gtin|sku)$/i;
-
-function buildLines(rawLines) {
-  if (rawLines.filter((r) => /(?:^|\s)LOTE:/i.test(r.text) && /VAL:|QTD:/i.test(r.text)).length >= 3) {
-    keyMode = 'lote'; return buildLotReport(rawLines);
-  }
-  const min = state.opts.min;
-  const lines = [];
-  let col = null;
-  keyMode = 'all';
-  for (const r of rawLines) {
-    const cells = r.cells;
-    if (cells && cells.length >= 2) {
-      let hi = cells.findIndex((c) => LOT_HEAD.test(c.s.trim()));
-      if (hi < 0) hi = cells.findIndex((c) => ID_HEAD.test(c.s.trim()));
-      if (hi >= 0) {
-        const prev = cells[hi - 1], next = cells[hi + 1], x = cells[hi].x;
-        col = { from: prev ? (prev.x + x) / 2 : -Infinity, to: next ? (x + next.x) / 2 : Infinity };
-        keyMode = 'col:' + cells[hi].s.trim();
-        lines.length = 0;            // o que veio antes do cabeçalho (título, data) não é item
-        continue;
-      }
+// Tabela com cabeçalho (ex.: modelo ID | Descrição | Lote | Qtd): lê o lote da coluna "Lote"
+// e usa as outras colunas só para mostrar na tela.
+const HEADS = { lote: /^lote$/i, qtd: /^(qtd|qtde|quant\.?|quantidade)$/i, val: /^(val\.?|validade)$/i,
+  id: /^(id|c[oó]d\.?|c[oó]digo)$/i, desc: /^(descri[cç][aã]o|produto|apresenta[cç][aã]o produto)$/i };
+function buildLotTable(raw) {
+  const lines = []; let cols = null;
+  for (const r of raw) {
+    const cells = r.cells || [];
+    if (cells.length >= 2 && cells.some((c) => HEADS.lote.test(c.s.trim()))) {
+      cols = cells.map((c, k) => ({ x: c.x, name: Object.keys(HEADS).find((h) => HEADS[h].test(c.s.trim())) || 'outro',
+        from: k ? (cells[k - 1].x + c.x) / 2 : -Infinity, to: cells[k + 1] ? (c.x + cells[k + 1].x) / 2 : Infinity }));
+      continue;                       // cabeçalho (repetido em cada página) não é item
     }
-    const found = new Set();
-    if (col && cells) {
-      for (const c of cells) if (c.x >= col.from && c.x < col.to) { const d = clean(c.s); if (d) found.add(d); }
-    } else {
-      // sem cabeçalho: todos os números da linha com tamanho mínimo
-      for (const m of r.text.match(/\d+/g) || []) if (m.length >= min) found.add(m);
-      for (const m of r.text.match(/\d+(?:[.\- ]\d+)+/g) || []) {
-        const d = digits(m); if (d.length >= min && d.length <= 20) found.add(d);
-      }
-    }
-    if (found.size) lines.push({ id: lines.length, page: r.page, text: r.text, codes: [...found], hits: 0 });
+    if (!cols) continue;              // título, data etc. antes do cabeçalho
+    const f = {};
+    for (const c of cells) { const col = cols.find((k) => c.x >= k.from && c.x < k.to); if (col) f[col.name] = ((f[col.name] || '') + ' ' + c.s).trim(); }
+    if (!f.lote) continue;
+    const lote = f.lote, ok = clean(lote).length >= 4, qtd = parseInt(digits(f.qtd || ''), 10) || 0;
+    const prod = [f.id, f.desc].filter(Boolean).join(' - ');
+    lines.push({ id: lines.length, page: r.page, prod, lote, val: f.val || '', qtd, codes: ok ? [lote] : [], bad: !ok, hits: 0,
+      text: `${prod} · Lote ${lote}` + (f.val ? ` · Val ${f.val}` : '') + (qtd ? ` · Qtd ${qtd}` : '') });
   }
-  lines.forEach((l, i) => (l.id = i));
   return lines;
 }
-let keyMode = 'all';
-const isLotMode = () => state.keyMode === 'lote' || /^col:lote$/i.test(state.keyMode || '');
+
+// Só o campo LOTE é conferido.
+function buildLines(rawLines) {
+  if (rawLines.some((r) => /(?:^|\s)LOTE:/i.test(r.text) && /VAL:|QTD:/i.test(r.text))) return buildLotReport(rawLines);
+  return buildLotTable(rawLines);
+}
 
 $('file').addEventListener('change', async (ev) => {
   const f = ev.target.files[0]; if (!f) return;
@@ -344,9 +327,9 @@ $('file').addEventListener('change', async (ev) => {
     if (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') raw = await pdfToLines(await f.arrayBuffer());
     else raw = (await f.text()).split(/\r?\n/).map((t) => ({ page: 1, text: t }));
     const lines = buildLines(raw);
-    if (!lines.length) throw new Error('Nenhum código encontrado. O PDF pode ser uma imagem escaneada (sem texto).');
+    if (!lines.length) throw new Error('Nenhum LOTE encontrado. O PDF precisa ter o campo “LOTE:” (como o relatório Itens do Estoque) ou uma coluna “Lote”. PDF escaneado (foto) não funciona.');
     if (state.history.length && !confirm('Carregar nova lista e zerar a conferência atual?')) { renderAll(); return; }
-    state.fileName = f.name; state.lines = lines; state.history = []; state.keyMode = keyMode;
+    state.fileName = f.name; state.lines = lines; state.history = [];
     rebuildIndex(); save(); renderAll();
   } catch (e) {
     console.error(e);
@@ -397,7 +380,7 @@ function setStatus(t) { $('status').textContent = t; }
 function resume() {
   if (!stream) return;
   scanning = true;
-  if (mode === 'barcode') { setStatus('Aponte para o código de barras…'); scanLoop(); }
+  if (mode === 'barcode') { setStatus('Aponte para o código com o lote (GS1 / DataMatrix)…'); scanLoop(); }
   else setStatus('Enquadre o lote no retângulo e toque em "Ler texto agora"');
 }
 function pause() { scanning = false; clearTimeout(loopTimer); }
@@ -460,7 +443,7 @@ async function scanLoop() {
     }
     codes = codes.filter((c) => c.v && c.v.trim());
     // Conferindo por lote: o EAN/UPC da caixa só tem o código do produto, não o lote. Ignora.
-    if (isLotMode()) {
+    {
       const n = codes.length;
       codes = codes.filter((c) => !/^(ean|upc)/.test(c.f.replace(/_/g, '')) && !/^\d{8}$|^\d{12,13}$/.test(c.v.trim()));
       if (n && !codes.length) setStatus('Esse é o código do produto (EAN). Aponte para o código com o lote.');
@@ -514,7 +497,7 @@ $('ocrBtn').onclick = async () => {
 // ---------- Verificação ----------
 function handleCode(raw, source) {
   pause();
-  if (!state.lines.length) { alert('Carregue primeiro o PDF da lista de estoque.'); resume(); return; }
+  if (!state.lines.length) { alert('Carregue primeiro o PDF da lista de estoque (com o campo LOTE).'); resume(); return; }
   const m = findMatch(raw);
   const ok = !!m;
   // mesmo lote em mais de um produto: conta no primeiro que ainda tem saldo
@@ -526,11 +509,11 @@ function handleCode(raw, source) {
   lastCode = raw; lastCodeAt = Date.now();
   let desc = 'Não está na lista de estoque';
   if (ok) {
-    desc = target.prod ? `${target.prod}\nValidade ${target.val} · Qtd no PDF: ${target.qtd}` : target.text;
+    desc = target.prod != null ? [target.prod, [target.val && 'Validade ' + target.val, target.qtd && 'Qtd no PDF: ' + target.qtd].filter(Boolean).join(' · ')].filter(Boolean).join('\n') : target.text;
     if (target.qtd) desc += `\nConferido ${target.hits} de ${target.qtd}` + (target.hits > target.qtd ? ' ⚠️ acima da quantidade' : '');
     if (m.lines.length > 1) desc += `\n(este lote aparece em ${m.lines.length} produtos)`;
   }
-  showResult(ok, ok && isLotMode() ? 'Lote ' + shown : shown, desc);
+  showResult(ok, ok ? 'Lote ' + shown : shown, desc);
 }
 
 let ovTimer = null, ovAnim = null;
@@ -616,7 +599,7 @@ function renderList() {
       const icon = l.bad ? '⚠️' : done ? '✓' : l.hits ? '◐' : '○';
       const cnt = l.qtd ? ` · conferido ${l.hits} de ${l.qtd}` : (l.hits ? ' · lido ' + l.hits + 'x' : '');
       const main = l.prod != null
-        ? `<b>Lote ${esc(l.lote || '(vazio no PDF)')}</b><br><small>${esc(l.prod)} · Val ${esc(l.val)}</small>`
+        ? `<b>Lote ${esc(l.lote || '(vazio no PDF)')}</b><br><small>${esc([l.prod, l.val && 'Val ' + l.val].filter(Boolean).join(' · '))}</small>`
         : esc(l.text);
       html += `<li><span class="dot ${done ? 'ok' : ''}">${icon}</span><span class="t">${main}
         <br><small>pág. ${l.page}${cnt}${l.bad ? ' · lote inválido no PDF, não dá para conferir' : ''}</small></span></li>`;
@@ -629,10 +612,9 @@ function renderAll() {
   const total = state.lines.length;
   $('listName').innerHTML = total ? '<b>' + esc(state.fileName) + '</b>' : '<b>Nenhuma lista carregada</b>';
   $('listInfo').textContent = total
-    ? `${total} itens · ` + ({ lote: 'conferindo pelo LOTE' }[state.keyMode] ||
-        (String(state.keyMode).startsWith('col:') ? 'conferindo pela coluna ' + state.keyMode.slice(4) : 'usando todos os números'))
+    ? `${total} lotes · conferindo pelo LOTE`
       + (state.lines.some((l) => l.bad) ? ` · ${state.lines.filter((l) => l.bad).length} sem lote válido` : '')
-    : 'Carregue o PDF com a lista de estoque.';
+    : 'Carregue o PDF da lista de estoque (com o campo LOTE).';
   $('stTotal').textContent = total;
   $('stOk').textContent = state.lines.filter((l) => l.hits).length;
   $('stBad').textContent = state.history.filter((h) => !h.ok).length;
@@ -664,9 +646,7 @@ function bindOpt(id, key, parse) {
   if (el.type === 'checkbox') el.checked = state.opts[key]; else el.value = state.opts[key];
   el.addEventListener('change', () => {
     state.opts[key] = el.type === 'checkbox' ? el.checked : parse(el.value);
-    if (key === 'zeros') rebuildIndex();
-    if (key === 'min') alert('Recarregue o PDF para aplicar o novo tamanho mínimo.');
-    save(); renderAll();
+      save(); renderAll();
   });
 }
 
@@ -682,9 +662,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && str
 
 // ---------- Início ----------
 load();
-bindOpt('optMin', 'min', (v) => Math.max(1, parseInt(v, 10) || 4));
 bindOpt('optDelay', 'delay', (v) => Math.max(0, parseFloat(v) || 0));
-bindOpt('optZeros', 'zeros');
 bindOpt('optSound', 'sound');
 rebuildIndex(); renderAll();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

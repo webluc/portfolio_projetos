@@ -100,6 +100,7 @@
       <div id="guide"></div>
       <div id="camMsg"><button class="primary" id="startBtn">📷 Abrir câmera</button></div>
       <div id="camTools" class="hidden">
+        <button id="zoomBtn" class="hidden" title="Zoom">🔍 1x</button>
         <button id="torchBtn" class="hidden" title="Lanterna">🔦</button>
         <button id="stopBtn" title="Fechar câmera">✕</button>
       </div>
@@ -188,17 +189,21 @@ function variants(c) {
   if (k.startsWith('10') && k.length - 2 >= 6) v.push(k.slice(2));
   return v;
 }
-let containList = [];               // [{s, ids}] para achar o lote "dentro" de um código GS1
+let containList = [];               // [{s, f, ids}] para achar o lote "dentro" de um código GS1
+let fuzzyIndex = new Map();         // forma "parecida" do lote -> [lineId]
+// Letras e números que a leitura de texto costuma confundir viram o mesmo caractere.
+const fz = (s) => clean(s).replace(/[OQD]/g, '0').replace(/[IL]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6');
 function rebuildIndex() {
-  codeIndex = new Map();
+  codeIndex = new Map(); fuzzyIndex = new Map();
   const cont = new Map();
   for (const l of state.lines) for (const c of l.codes) for (const v of variants(c)) {
     if (v.length < 4) continue;
     const k = key(v);
     const arr = codeIndex.get(k) || []; if (!arr.includes(l.id)) arr.push(l.id); codeIndex.set(k, arr);
+    const fk = fz(v), fa = fuzzyIndex.get(fk) || []; if (!fa.includes(l.id)) fa.push(l.id); fuzzyIndex.set(fk, fa);
     if (v.length >= 6) { const a = cont.get(v) || []; if (!a.includes(l.id)) a.push(l.id); cont.set(v, a); }
   }
-  containList = [...cont].map(([s, ids]) => ({ s, ids })).sort((a, b) => b.s.length - a.s.length);
+  containList = [...cont].map(([s, ids]) => ({ s, f: fz(s), ids })).sort((a, b) => b.s.length - a.s.length);
 }
 
 // Lê os campos de um código GS1 (DataMatrix / GS1-128 das caixas) e devolve os lotes (AI 10).
@@ -225,15 +230,31 @@ function gs1Lots(raw) {
   return lots.filter((x) => clean(x).length >= 3);
 }
 
-// Procura o código lido na lista: exato, lote do GS1, e por fim "contém" (lote dentro do código).
+// Procura o código lido na lista, do mais exato para o mais tolerante:
+// 1) exato (com/sem "10")  2) lote de dentro do GS1  3) lote do PDF dentro do código lido
+// 4) parte lida (8+ caracteres) que só existe num lote do PDF  5) o mesmo, tolerando 0/O, 8/B, 1/I…
 function findMatch(raw) {
+  const res = (ids, code) => ({ lines: [...new Set(ids)].map((id) => state.lines[id]), code });
+  const oneLot = (ids) => new Set(ids.map((id) => clean(state.lines[id].lote || id))).size === 1;
   const cands = [raw, ...gs1Lots(raw)];
   for (const c of cands) for (const v of variants(c)) {
     const ids = codeIndex.get(key(v));
-    if (ids) return { lines: ids.map((id) => state.lines[id]), code: c };
+    if (ids) return res(ids, c);
   }
   const cr = clean(raw);
-  if (cr.length >= 8) for (const e of containList) if (cr.includes(e.s)) return { lines: e.ids.map((id) => state.lines[id]), code: e.s };
+  if (cr.length >= 8) for (const e of containList) if (cr.includes(e.s)) return res(e.ids, e.s);
+  for (const c of cands) {
+    const cc = clean(c);
+    if (cc.length < 8) continue;
+    const ids = containList.filter((e) => e.s.includes(cc)).flatMap((e) => e.ids);
+    if (ids.length && oneLot(ids)) return res(ids, c);
+  }
+  for (const c of cands) for (const v of variants(c)) {
+    const ids = fuzzyIndex.get(fz(v));
+    if (ids && v.length >= 6 && oneLot(ids)) return res(ids, c);
+  }
+  const fr = fz(raw);
+  if (fr.length >= 8) for (const e of containList) if (e.s.length >= 8 && fr.includes(e.f) && oneLot(e.ids)) return res(e.ids, e.s);
   return null;
 }
 function lookup(code) { const m = findMatch(code); return m ? m.lines : null; }
@@ -359,6 +380,8 @@ async function startCamera() {
   try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
   const caps = track.getCapabilities ? track.getCapabilities() : {};
   $('torchBtn').classList.toggle('hidden', !caps.torch);
+  zoomCaps = caps.zoom && caps.zoom.max > 1 ? caps.zoom : null; zoomLevel = 1;
+  $('zoomBtn').classList.toggle('hidden', !zoomCaps); $('zoomBtn').textContent = '🔍 1x';
   $('camMsg').classList.add('hidden'); $('camTools').classList.remove('hidden'); $('status').classList.remove('hidden');
   resume();
 }
@@ -371,6 +394,15 @@ function stopCamera() {
   $('camMsg').classList.remove('hidden'); $('camTools').classList.add('hidden'); $('status').classList.add('hidden');
 }
 let torchOn = false;
+// zoom: 1x → 2x → 3x → 1x (para códigos pequenos, sem precisar encostar a câmera)
+let zoomCaps = null, zoomLevel = 1;
+$('zoomBtn').onclick = async () => {
+  if (!zoomCaps) return;
+  const steps = [1, 2, 3].filter((z) => z >= zoomCaps.min && z <= zoomCaps.max);
+  zoomLevel = steps[(steps.indexOf(zoomLevel) + 1) % steps.length] || zoomCaps.min;
+  try { await track.applyConstraints({ advanced: [{ zoom: zoomLevel }] }); } catch (e) {}
+  $('zoomBtn').textContent = '🔍 ' + zoomLevel + 'x';
+};
 $('torchBtn').onclick = async () => { torchOn = !torchOn; try { await track.applyConstraints({ advanced: [{ torch: torchOn }] }); } catch (e) {} };
 $('startBtn').onclick = startCamera;
 $('stopBtn').onclick = stopCamera;
@@ -487,9 +519,10 @@ $('ocrBtn').onclick = async () => {
     const up = text.toUpperCase().replace(/\b(LOT|LOTE|LOTNO|BATCH)\b[:.]?/g, ' ');
     for (const m of up.match(/[0-9A-Z]+/g) || []) if (m.length >= 4 && /\d/.test(m)) cands.add(m);
     for (const m of up.match(/\d+(?:[.\- ]\d+)+/g) || []) { const x = digits(m); if (x.length >= 4) cands.add(x); }
-    if (!cands.size) { setStatus('Nada legível. Aproxime e tente de novo.'); return; }
-    const hit = [...cands].find((c) => findMatch(c));
-    handleCode(hit || [...cands].sort((a, b) => b.length - a.length)[0], 'Número impresso');
+    if (!cands.size && up.replace(/[^0-9A-Z]/g, '').length < 8) { setStatus('Nada legível. Aproxime e tente de novo.'); return; }
+    let hit = [...cands].find((c) => findMatch(c));
+    if (!hit) { const all = up.replace(/[^0-9A-Z\n]/g, '').split('\n').concat(up.replace(/[^0-9A-Z]/g, '')).find((t) => t.length >= 8 && findMatch(t)); if (all) hit = all; }
+    handleCode(hit || [...cands].sort((a, b) => b.length - a.length)[0], 'Texto impresso');
   } catch (e) { console.error(e); setStatus('Erro no OCR: ' + e.message); }
   finally { busy = false; $('ocrBtn').disabled = false; }
 };
@@ -504,16 +537,16 @@ function handleCode(raw, source) {
   let target = null;
   if (ok) { target = m.lines.find((l) => l.hits < (l.qtd || 1)) || m.lines[0]; target.hits++; }
   const shown = ok ? (target.lote || m.code) : raw;
-  state.history.unshift({ t: Date.now(), code: shown, raw, ok, lineId: ok ? target.id : null, src: source });
+  state.history.unshift({ t: Date.now(), code: ok ? shown : String(raw).replace(/\x1d/g, '␝'), raw, ok, lineId: ok ? target.id : null, src: source });
   save(); renderAll();
   lastCode = raw; lastCodeAt = Date.now();
-  let desc = 'Não está na lista de estoque';
+  let desc = 'Não está na lista de estoque' + (source !== 'Digitado' ? `\nLido (${source}): ${String(raw).replace(/\x1d/g, '␝')}` : '');
   if (ok) {
     desc = target.prod != null ? [target.prod, [target.val && 'Validade ' + target.val, target.qtd && 'Qtd no PDF: ' + target.qtd].filter(Boolean).join(' · ')].filter(Boolean).join('\n') : target.text;
     if (target.qtd) desc += `\nConferido ${target.hits} de ${target.qtd}` + (target.hits > target.qtd ? ' ⚠️ acima da quantidade' : '');
     if (m.lines.length > 1) desc += `\n(este lote aparece em ${m.lines.length} produtos)`;
   }
-  showResult(ok, ok ? 'Lote ' + shown : shown, desc);
+  showResult(ok, ok ? 'Lote ' + shown : 'Lote não encontrado', desc);
 }
 
 let ovTimer = null, ovAnim = null;
